@@ -196,7 +196,7 @@ GBL_EXPORT GblBool EvmuClock_oscillatorActive(const EvmuClock* pSelf, EVMU_OSCIL
     const EvmuWord ocr = EVMU_CLOCK_(pSelf)->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_OCR)];
     const EvmuWord pcon = EVMU_CLOCK_(pSelf)->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_PCON)];
 
-    // HOLD stops every oscillator regardless of the OCR enable bits.
+    // Clock outputs are inactive during HOLD regardless of the OCR enable bits.
     if(pcon & EVMU_SFR_PCON_HOLD_MASK) {
         GBL_CTX_DONE();
         goto end;

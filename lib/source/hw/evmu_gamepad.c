@@ -30,6 +30,7 @@ static EVMU_RESULT EvmuGamepad_pollButtons_(EvmuGamepad* pSelf) {
     GBL_CTX_BEGIN(NULL);
 
     EvmuGamepad_* pSelf_ = EVMU_GAMEPAD_(pSelf);
+    EvmuRam* pRam = EVMU_RAM_PUBLIC_(pSelf_->pRam);
     const EvmuWord p3    = EvmuGamepad__port3Value_(pSelf_);
     const EvmuWord p3Int = pSelf_->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_P3INT)];
 
@@ -38,14 +39,17 @@ static EVMU_RESULT EvmuGamepad_pollButtons_(EvmuGamepad* pSelf) {
         // Check whether interrupt generation is enabled
         if(p3Int & EVMU_SFR_P3INT_P32INT_MASK) {
             // Set interrupt source to P3
-            EvmuRam_writeData(EVMU_RAM_PUBLIC_(pSelf_->pRam),
-                              EVMU_ADDRESS_SFR_P3INT,
+            EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_P3INT,
                               p3Int | EVMU_SFR_P3INT_P31INT_MASK);
-            // Break out of HOLD mode
-            EvmuRam_writeData(EVMU_RAM_PUBLIC_(pSelf_->pRam),
-                              EVMU_ADDRESS_SFR_PCON,
-                              pSelf_->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_PCON)] &
-                                  (EvmuWord)~EVMU_SFR_PCON_HOLD_MASK);
+            const EvmuWord pcon = pSelf_->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_PCON)];
+            if(pcon & EVMU_SFR_PCON_HOLD_MASK) {
+                // Resume with the divide-by-12 setting and CF enabled.
+                const EvmuWord ocr = pSelf_->pRam->sfr[EVMU_SFR_OFFSET(EVMU_ADDRESS_SFR_OCR)];
+                EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_OCR,
+                                  ocr & ~(EVMU_SFR_OCR_OCR7_MASK | EVMU_SFR_OCR_OCR0_MASK));
+                EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_PCON,
+                                  pcon & ~EVMU_SFR_PCON_HOLD_MASK);
+            }
             // Check if interrupt should be handled
             if(p3Int & EVMU_SFR_P3INT_P30INT_MASK) {
                 // Submit IRQ to PIC

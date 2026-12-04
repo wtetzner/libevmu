@@ -4,6 +4,7 @@
 #include <evmu/hw/evmu_device.h>
 #include <evmu/hw/evmu_flash.h>
 #include <evmu/hw/evmu_isa.h>
+#include <evmu/hw/evmu_pic.h>
 #include <evmu/hw/evmu_sfr.h>
 #include "../../lib/source/hw/evmu_cpu_.h"
 
@@ -473,7 +474,94 @@ GBL_TEST_CASE(timerBitBranchesSampleBeforeFinalCycle) {
     GBL_TEST_CASE_END;
 }
 
-GBL_TEST_REGISTER(timer0LongModeRunGates,
+GBL_TEST_CASE(clockSleepTimekeeping) {
+    enum {
+        start = 0x0200,
+        halfSeconds = 0x20,
+        wakeP3 = 0x21,
+        wakePcon = 0x22,
+        wakeOcr = 0x23,
+        woke = 0x24
+    };
+    const struct {
+        EvmuWord  sleep;
+        EvmuTicks elapsed;
+        EvmuWord  halfSeconds;
+        EvmuWord  wakeOcr;
+    } cases[] = {
+        { EVMU_SFR_PCON_HALT_MASK, 10510000000ULL, 21, 0xcd },
+        { EVMU_SFR_PCON_HOLD_MASK, 30680000000ULL,  0, 0x4c },
+        { EVMU_SFR_PCON_HOLD_MASK, 10600000000ULL,  0, 0x4c }
+    };
+    const EvmuWord program[] = {
+        // Each BT0 interrupt supplies one half-second update to the clock.
+        [EVMU_ISR_ADDR_EXT_INT3_TBASE] =
+            EVMU_OPCODE_INC, halfSeconds,
+            EVMU_OPCODE_CLR1 | 0x10 | EVMU_SFR_BTCR_INT0_SRC_POS, (EvmuWord)EVMU_ADDRESS_SFR_BTCR,
+            EVMU_OPCODE_RETI,
+        [EVMU_ISR_ADDR_P3] =
+            EVMU_OPCODE_LD | 1, (EvmuWord)EVMU_ADDRESS_SFR_P3,
+            EVMU_OPCODE_ST, wakeP3,
+            EVMU_OPCODE_LD | 1, (EvmuWord)EVMU_ADDRESS_SFR_PCON,
+            EVMU_OPCODE_ST, wakePcon,
+            EVMU_OPCODE_LD | 1, (EvmuWord)EVMU_ADDRESS_SFR_OCR,
+            EVMU_OPCODE_ST, wakeOcr,
+            EVMU_OPCODE_MOV | 1, (EvmuWord)EVMU_ADDRESS_SFR_P3INT, 0,
+            EVMU_OPCODE_INC, woke,
+            EVMU_OPCODE_RETI,
+        [start] =
+            EVMU_OPCODE_MOV | 1, (EvmuWord)EVMU_ADDRESS_SFR_PCON, 0,
+            EVMU_OPCODE_NOP,
+            EVMU_OPCODE_NOP,
+            EVMU_OPCODE_JMPF, start >> 8, (EvmuWord)start
+    };
+
+    EvmuDevice* pDevice = pFixture->pDevice;
+    EvmuRam* pRam = pFixture->pRam;
+    EvmuIBehavior* pBehavior = EVMU_IBEHAVIOR(pDevice);
+
+    for(size_t i = 0; i < GBL_COUNT_OF(cases); ++i) {
+        GBL_TEST_CALL(EvmuIBehavior_reset(pBehavior));
+        GBL_TEST_CALL(EvmuRam_setProgramSrc(pRam, EVMU_PROGRAM_SRC_FLASH_BANK_0));
+        for(EvmuAddress address = 0; address < sizeof(program); ++address)
+            GBL_TEST_CALL(EvmuRam_writeProgram(pRam, address, program[address]));
+        GBL_TEST_CALL(EvmuRam_writeProgram(pRam, start + 2, cases[i].sleep));
+        EvmuCpu_setPc(pDevice->pCpu, start);
+
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_OCR,
+                          EVMU_SFR_OCR_OCR7_MASK | EVMU_SFR_OCR_OCR0_MASK);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_P3DDR, 0);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_P3, 0xff);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_P3INT,
+                          EVMU_SFR_P3INT_P32INT_MASK | EVMU_SFR_P3INT_P30INT_MASK);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_IP, EVMU_SFR_IP_P3_MASK);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_IE, 0xff);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_ISL, 0);
+        EvmuRam_writeData(pRam, EVMU_ADDRESS_SFR_BTCR,
+                          EVMU_SFR_BTCR_OP_CTRL_MASK | EVMU_SFR_BTCR_INT0_REQ_EN_MASK);
+
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, EVMU_ADDRESS_SFR_OCR), 0xcd);
+        GBL_TEST_CALL(EvmuIBehavior_update(pBehavior, cases[i].elapsed));
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, halfSeconds), cases[i].halfSeconds);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, woke), 0);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, EVMU_ADDRESS_SFR_PCON), 0xfc | cases[i].sleep);
+
+        pDevice->pGamepad->a = GBL_TRUE;
+        for(unsigned instruction = 0; instruction < 32 && !EvmuRam_readData(pRam, woke); ++instruction)
+            GBL_TEST_CALL(EvmuIBehavior_update(pBehavior, 1));
+
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, woke), 1);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, wakeP3), 0xef);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, wakePcon), 0xfc);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, wakeOcr), cases[i].wakeOcr);
+        GBL_TEST_COMPARE(EvmuRam_readData(pRam, halfSeconds), cases[i].halfSeconds);
+    }
+
+    GBL_TEST_CASE_END;
+}
+
+GBL_TEST_REGISTER(clockSleepTimekeeping,
+                  timer0LongModeRunGates,
                   timer0PrescalerRunsWhileStopped,
                   timerBitBranchesSampleBeforeFinalCycle,
                   baseTimerSharesTimer0Prescaler,

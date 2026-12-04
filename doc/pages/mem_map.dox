@@ -703,13 +703,21 @@ Used to suspend the CPU and its peripherals to reduce power consumption. These b
 |-|-|-|-|-|-|----|----|
 | | | | | | |HOLD|HALT|
 Bits 7–2 read as 1.
-<p><b>HOLD (bit 1): Suspend CPU and Timers</b><br>
-When set to 1, puts the VMU into a deep sleep, stopping the CPU, all timers, and all oscillators. Only an external interrupt or reset will cause operations to resume. Not in the official documents and will cause the BIOS to no longer maintain the proper time, since the base timer is halted.
+<p><b>HOLD (bit 1): Suspend CPU and Timekeeping</b><br>
+When set to 1, suspends instruction execution. With the CPU running from
+RC and the Base Timer fed by quartz, BT0 produces no ticks during HOLD.
+The BIOS clock loses the time spent in HOLD.
 </p>
+
+<p>With Port 3 wake and interrupt delivery enabled, a button press clears
+HOLD and enters the Port 3 handler. When entering HOLD with OCR reading
+`CD` (RC/6), OCR reads `4C` (RC/12) in that handler. OCR7 and OCR0 are
+clear and the clock selector still selects RC.</p>
 
 <p><b>HALT (bit 0): Halt CPU</b><br>
 When set to 1, stops CPU instruction execution while timers continue to run.
-An eligible interrupt clears HALT and wakes the CPU. Inside a timer handler,
+The quartz-fed Base Timer can wake the CPU and the BIOS clock continues
+advancing. An eligible interrupt clears HALT. Inside a timer handler,
 a same-priority request remains pending and a higher-priority request can
 wake the CPU and enter its own handler.
 </p>
@@ -1216,7 +1224,9 @@ Sanyo's docs claim that this register cannot be driven by the user... but this i
 | | | | | |P32INT|P31INT|P30INT|
 
 <p><b>P32INT (bit 2): Port 3 Interrupt Control Flag</b><br>
-When set to 1, causes an interrupt to be generated continuously while a button on Port 3 is held down. When reset to 0, no interrupt for that button is generated.</p>
+When set to 1, a held button can keep requesting an interrupt.
+Together with P30INT and IE7, this setting also allows a button press
+to wake the CPU from \link pcon HOLD \endlink.</p>
 
 <p><b>P31INT (bit 1): Port 3 Interrupt Source Flag</b><br>
 Applicable only when P32INT is set. When an interrupt is generated, this flag is set to 1, so that it can be used by an ISR to determine that P3 is the interrupt's source.</p>
